@@ -4,7 +4,7 @@
 import { WORD_LENGTH } from '../game.js';
 import { createTile, setTile } from '../ui/board.js';
 import { reducedMotion, retrigger } from '../ui/motion.js';
-import { isPresent, isActive, presentPlayers, standings, matchWinners, atLimit, isUnlimited, isCoop, guessCounts, LIMITS } from './logic.js';
+import { isPresent, isActive, presentPlayers, standings, matchWinners, atLimit, isUnlimited, isCoop, isRace, hasTurns, guessCounts, visibleGuesses, LIMITS } from './logic.js';
 import { formatTime } from '../clock.js';
 import { averageGuesses, emptyCoop } from '../stats.js';
 
@@ -58,7 +58,7 @@ export function renderLobby({ rooms, connecting, onJoin }) {
     const row = document.createElement('div');
     row.className = 'room-row';
     row.innerHTML = `<b>${esc(host)}'s room${room.settings.hard ? '<span class="badge">HARD</span>' : ''}</b>
-      <span class="meta">${isCoop(room) ? '🤝 Co-op · ' : ''}${room.order.length}/${room.settings.maxPlayers} players${isCoop(room) ? '' : ` · ${room.settings.turnSecs}s turns`} · ${roundsText(room)}</span>`;
+      <span class="meta">${isCoop(room) ? '🤝 Co-op · ' : isRace(room) ? '🏁 Race · ' : ''}${room.order.length}/${room.settings.maxPlayers} players${hasTurns(room) ? ` · ${room.settings.turnSecs}s turns` : ''} · ${roundsText(room)}</span>`;
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'btn btn-secondary join';
@@ -103,13 +103,13 @@ export function renderRoom(room, me, now) {
     row.querySelector('[data-step="-1"]').disabled = !isHost || atLimit(key, v, -1) || (key === 'maxPlayers' && v <= room.order.length);
     row.querySelector('[data-step="1"]').disabled = !isHost || atLimit(key, v, 1);
   }
-  // Game: Battle or Co-op. Co-op has no turns, and rounds are words.
+  // Game: Battle, Co-op or Race. Only Battle has turns; in Co-op rounds are words.
   const coop = isCoop(room);
   document.querySelectorAll('#room-game [data-game]').forEach((b) => {
     b.setAttribute('aria-checked', String(b.dataset.game === room.settings.game));
     b.disabled = !isHost;
   });
-  document.querySelector('[data-setting="turnSecs"]').hidden = coop;
+  document.querySelector('[data-setting="turnSecs"]').hidden = !hasTurns(room);
   $('rounds-name').textContent = coop ? 'Words' : 'Rounds';
   $('room-hard').checked = room.settings.hard;
   $('room-public').checked = room.public;
@@ -149,6 +149,30 @@ export function createRaceView() {
     }));
   }
 
+  /**
+   * Race strip: everyone, with their guess count and best row so far as
+   * coloured squares (never their letters).
+   */
+  function renderRaceStrip(room, me, now, progress) {
+    $('turn-strip').replaceChildren(...room.order.map((uid) => {
+      const p = room.players[uid];
+      const { count = 0, best = null } = progress?.[uid] ?? {};
+      const chip = document.createElement('div');
+      chip.className = 'pchip race' + (isActive(room, uid, now) ? '' : ' away') + (room.winner === uid ? ' solved' : '');
+      chip.appendChild(avatar(p.color, initial(p.name)));
+      chip.insertAdjacentHTML('beforeend', `<span class="nm">${esc(displayName(room, uid, me))}</span><span class="sc">${plural(count, 'guess')}</span>`);
+      if (uid !== me) {
+        const mini = document.createElement('span');
+        mini.className = 'minirow';
+        mini.innerHTML = Array.from({ length: WORD_LENGTH }, (_, i) => `<i${best ? ` data-s="${best[i]}"` : ''}></i>`).join('');
+        const greens = best ? best.filter((s) => s === 'correct').length : 0;
+        mini.setAttribute('aria-label', best ? `best row: ${greens} of ${WORD_LENGTH} in place` : 'no guesses yet');
+        chip.appendChild(mini);
+      }
+      return chip;
+    }));
+  }
+
   /** Turn strip: players in turn order starting with whoever's up. */
   function renderStrip(room, me, now) {
     const order = room.order;
@@ -182,20 +206,24 @@ export function createRaceView() {
 
   /**
    * @param {object} room
-   * @param {{me: string, now: number, draft: string, evaluations: string[][]}} ctx
+   * @param {{me: string, now: number, draft: string, evaluations: string[][], progress?: object}} ctx
+   * evaluations line up with visibleGuesses(room, me); progress is raceProgress() in Race.
    */
-  function render(room, { me, now, draft, evaluations }) {
+  function render(room, { me, now, draft, evaluations, progress }) {
     const coop = isCoop(room);
+    const race = isRace(room);
     if (coop) renderTeam(room, me, now);
+    else if (race) renderRaceStrip(room, me, now, progress);
     else renderStrip(room, me, now);
-    $('coop-counter').hidden = !coop;
-    if (coop) tickCoop(room, now);
+    $('coop-counter').hidden = !coop && !race;
+    if (coop || race) tickCoop(room, now, me);
     const key = `${room.code}:${room.round}`;
     const fresh = key !== renderedKey;
     if (fresh) { renderedKey = key; rendered = 0; }
 
     const boardEl = $('battle-board');
-    const rows = room.guesses.map((g, i) => {
+    const shown = visibleGuesses(room, me);
+    const rows = shown.map((g, i) => {
       const p = room.players[g.uid] ?? { color: 'var(--text-faint)', name: '?' };
       const isNew = i >= rendered && !fresh;
       const tiles = [...g.word].map((l, j) => createTile(l, isNew ? 'tbd' : evaluations[i][j]));
@@ -204,9 +232,9 @@ export function createRaceView() {
       if (isNew) reveal(tiles, g.word, evaluations[i]);
       return r;
     });
-    rendered = room.guesses.length;
+    rendered = shown.length;
 
-    if (room.status === 'playing' && coop && room.players[me]) {
+    if (room.status === 'playing' && (coop || race) && room.players[me]) {
       rows.push(draftRow(room.players[me], draft, 'mine', 'you'));
     } else if (room.status === 'playing' && room.turn) {
       const mine = room.turn.uid === me;
@@ -252,11 +280,11 @@ export function createRaceView() {
     if (secs) secs.textContent = Math.max(0, Math.ceil(secsLeft));
   }
 
-  /** Co-op: "Guess 8 · 2:31" (the clock stops when the word is found). */
-  function tickCoop(room, now) {
+  /** Co-op and Race: "Guess 8 · 2:31" (the clock stops when the word is found). Race counts your own guesses. */
+  function tickCoop(room, now, me) {
     const end = room.status === 'playing' ? now : room.endedAt ?? room.updatedAt;
     const ms = Math.max(0, end - (room.startedAt ?? end));
-    const n = room.guesses.length + (room.status === 'playing' ? 1 : 0);
+    const n = visibleGuesses(room, me).length + (room.status === 'playing' ? 1 : 0);
     $('coop-counter').innerHTML = `Guess <b>${Math.max(1, n)}</b> · <b>${formatTime(ms)}</b>`;
   }
 
@@ -282,13 +310,16 @@ export function renderRoundSheet(room, me, now, answer) {
     $('round-title').textContent = !w ? 'Round over' : room.winner === me ? 'You got it!' : `${w.name} got it!`;
   }
   $('round-answer').replaceChildren(...[...answer].map((l) => createTile(l, 'correct')));
-  const winGuess = room.guesses.length;
+  // Race: the winner's own guess count (each player has their own board).
+  const winGuess = isRace(room) ? room.guesses.filter((g) => g.uid === room.winner).length : room.guesses.length;
   $('round-meta').textContent = `${w ? `on guess ${winGuess} · ` : ''}${roundOf(room)}${over ? ' · final score' : ''}`;
 
+  const counts = isRace(room) ? guessCounts(room) : null;
   $('round-table').replaceChildren(...standings(room).map((p) => {
     const r = document.createElement('div');
     r.className = 'score-row' + (p.uid === me ? ' me' : '');
-    r.innerHTML = `<i style="background:${p.color}"></i><span>${esc(p.uid === me ? `${p.name} (you)` : p.name)}</span><b>${p.score}</b>`;
+    const tried = counts ? ` <small>· ${plural(counts[p.uid], 'guess')}</small>` : '';
+    r.innerHTML = `<i style="background:${p.color}"></i><span>${esc(p.uid === me ? `${p.name} (you)` : p.name)}${tried}</span><b>${p.score}</b>`;
     return r;
   }));
 

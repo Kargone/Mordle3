@@ -5,7 +5,7 @@ import { randomSeed } from '../daily.js';
 import { keyboardStates, WORD_LENGTH } from '../game.js';
 import { load, save } from '../storage.js';
 import { createRoomsApi, HEARTBEAT_MS } from './net.js';
-import { sharedState, guessError, presentPlayers, isPresent, normalizeCode, cleanName, matchResult, coopResult, isCoop, LIMITS, MISSES_TO_SIT_OUT } from './logic.js';
+import { sharedState, guessError, presentPlayers, isPresent, normalizeCode, cleanName, matchResult, coopResult, isCoop, isRace, hasTurns, raceProgress, LIMITS, MISSES_TO_SIT_OUT } from './logic.js';
 import { showPanel, renderLobby, renderRoom, createRaceView, renderRoundSheet, renderBattleStats, roomUrl, roundOf } from './view.js';
 import { emptyBattle, rivalList } from '../stats.js';
 
@@ -171,18 +171,19 @@ export function createBattle({ cloud, keyboard, toast, announce, onHeader, onMat
     if (room.status === 'playing' && !ticker) ticker = setInterval(tick, 100);
     if (room.status !== 'playing') { clearInterval(ticker); ticker = null; }
 
-    // Announce new guesses for screen readers.
+    // Announce new guesses for screen readers. In Race other players' words stay secret.
     if (prev && prev.round === room.round && room.guesses.length > prev.guesses.length) {
       const g = room.guesses.at(-1);
-      announce(`${g.uid === me() ? 'You' : room.players[g.uid]?.name} guessed ${g.word.toUpperCase()}`);
+      const who = g.uid === me() ? 'You' : room.players[g.uid]?.name;
+      announce(isRace(room) && g.uid !== me() ? `${who} made a guess` : `${who} guessed ${g.word.toUpperCase()}`);
     }
     render();
   }
 
   // ---------- timer ----------
   function tick() {
-    if (room && room.status === 'playing' && isCoop(room)) {
-      if (active) race.tickCoop(room, Date.now());
+    if (room && room.status === 'playing' && !hasTurns(room)) {
+      if (active) race.tickCoop(room, Date.now(), me());
       return;
     }
     if (!room || room.status !== 'playing' || !room.turn) return;
@@ -226,8 +227,9 @@ export function createBattle({ cloud, keyboard, toast, announce, onHeader, onMat
       return;
     }
     showPanel('race');
-    const shared = sharedState(room, ANSWERS);
-    race.render(room, { me: me(), now, draft, evaluations: shared.evaluations });
+    const shared = sharedState(room, ANSWERS, me()); // in Race, only your own board
+    const progress = isRace(room) ? raceProgress(room, ANSWERS) : null;
+    race.render(room, { me: me(), now, draft, evaluations: shared.evaluations, progress });
     keyboard.update(keyboardStates(shared));
     if (room.status === 'playing') closeSheet();
     else {
@@ -299,8 +301,24 @@ export function createBattle({ cloud, keyboard, toast, announce, onHeader, onMat
   async function leave() {
     if (!code) return;
     const c = code;
+    disarmLeave();
     exitRoom();
     await run(api.leave(c));
+  }
+
+  // Leaving mid-round takes two taps: the first asks "Leave the game?".
+  let leaveTimer = null;
+  function disarmLeave() {
+    clearTimeout(leaveTimer);
+    leaveTimer = null;
+    $('race-leave').classList.remove('armed');
+    $('race-leave').textContent = 'Leave';
+  }
+  function leaveMidRound() {
+    if (leaveTimer) return leave();
+    $('race-leave').classList.add('armed');
+    $('race-leave').textContent = 'Leave the game?';
+    leaveTimer = setTimeout(disarmLeave, 3000);
   }
 
   async function startOrNext() {
@@ -315,7 +333,7 @@ export function createBattle({ cloud, keyboard, toast, announce, onHeader, onMat
 
   async function submit() {
     if (!room || room.status !== 'playing' || sending) return;
-    const mine = isCoop(room) || room.turn?.uid === me();
+    const mine = !hasTurns(room) || room.turn?.uid === me();
     if (draft.length < WORD_LENGTH) return toast(ERRORS.short);
     if (!VALID.has(draft)) return toast(ERRORS.invalid);
     if (!mine) return toast('Wait for your turn', 1000);
@@ -362,6 +380,7 @@ export function createBattle({ cloud, keyboard, toast, announce, onHeader, onMat
   $('room-public').addEventListener('change', (e) => changeSetting('public', e.target.checked));
   $('room-start').addEventListener('click', startOrNext);
   $('room-leave').addEventListener('click', leave);
+  $('race-leave').addEventListener('click', leaveMidRound);
   $('round-next').addEventListener('click', startOrNext);
   $('round-leave').addEventListener('click', leave);
   $('round-end').addEventListener('click', () => code && run(api.endMatch(code)));
@@ -425,7 +444,7 @@ export function createBattle({ cloud, keyboard, toast, announce, onHeader, onMat
       if (!room) return '⚔ Battle';
       if (room.status === 'lobby') return `⚔ Battle · ${room.code}`;
       const r = roundOf(room);
-      return `${isCoop(room) ? '🤝 Co-op' : '⚔ Battle'} · ${r[0].toUpperCase()}${r.slice(1)}`;
+      return `${isCoop(room) ? '🤝 Co-op' : isRace(room) ? '🏁 Race' : '⚔ Battle'} · ${r[0].toUpperCase()}${r.slice(1)}`;
     },
 
     get inRoom() { return !!code; },

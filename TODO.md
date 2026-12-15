@@ -10,6 +10,9 @@
   - [x] Battle stats: matches, win %, rounds won, best streak, and a record against each rival (stats button in Battle)
   - [x] Rounds default to ∞ (unlimited); the host ends the match from the round sheet
   - [x] Co-op: a room setting; one shared board, anyone guesses any time, unlimited guesses, team record
+  - [x] Race: a room setting; everyone guesses the same word on their own board, unlimited guesses, others' words hidden (strip shows guess count + best row); first to solve wins
+  - [ ] Play a real Race game across two devices
+  - [x] Leave button at the top of the waiting room, and a tap-twice Leave during a round
   - [ ] Ideas: quick rematch with new players, emoji reactions
 - [x] **Firebase sync**
   - [x] **Set up the Firebase project** (see README → Sync)

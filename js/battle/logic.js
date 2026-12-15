@@ -9,13 +9,19 @@
 // There are no turns: anyone can submit a guess at any time, guesses are
 // unlimited, and a round ends when the team finds the word.
 //
+// Race (settings.game = 'race'): everyone guesses the same word at once on their
+// own board, with unlimited guesses. Nobody sees anyone else's words, only how
+// far they've got (guess count and best row of colours). First to find it wins
+// the round. All guesses still live in room.guesses (tagged by uid); the views
+// just never show another player's letters.
+//
 // Room shape (one Firestore doc, rooms/{code}):
 // {
 //   code, hostUid, public, status: 'lobby' | 'playing' | 'roundOver' | 'matchOver',
 //   settings: { turnSecs, rounds, maxPlayers, hard },
 //   players: { [uid]: { name, color, score, seen, away } }, // seen = ms timestamp; away = app closed or in the background
 //   order: [uid, ...],                                    // join order
-//   round, seed, guesses: [{ uid, word }], turn: { uid, id } | null (always null in co-op),
+//   round, seed, guesses: [{ uid, word }], turn: { uid, id } | null (always null in co-op and race),
 //   winner, startedAt (this round), solved (co-op words found this match), createdAt, updatedAt
 // }
 
@@ -28,7 +34,7 @@ export const LIMITS = {
   maxPlayers: { min: 2, max: 8, step: 1 },
 };
 export const DEFAULT_SETTINGS = { game: 'battle', turnSecs: 10, rounds: 0, maxPlayers: 8, hard: false };
-export const GAMES = ['battle', 'coop'];
+export const GAMES = ['battle', 'coop', 'race'];
 export const UNLIMITED = 0; // settings.rounds value for "keep playing until the host ends the match"
 export const AWAY_MS = 30_000; // no heartbeat for this long = gone
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -78,6 +84,9 @@ export function atLimit(key, value, step) {
 
 export const isUnlimited = (room) => room.settings.rounds === UNLIMITED;
 export const isCoop = (room) => room.settings.game === 'coop';
+export const isRace = (room) => room.settings.game === 'race';
+/** Battle is the only game with turns. */
+export const hasTurns = (room) => !isCoop(room) && !isRace(room);
 
 export function isPresent(room, uid, now) {
   const p = room.players?.[uid];
@@ -260,7 +269,7 @@ export function startRound(room, { uid, seed, now }) {
       status: 'playing',
       guesses: [],
       winner: null,
-      turn: isCoop(room) ? null : { uid: first, id: turnId },
+      turn: hasTurns(room) ? { uid: first, id: turnId } : null,
       turnId, // keeps counting in co-op too, so turn ids never repeat after switching games
       startedAt: now,
       solved: newMatch ? 0 : room.solved ?? 0,
@@ -275,10 +284,19 @@ export function endMatch(room, { uid, now }) {
   return { ...room, status: 'matchOver', updatedAt: now };
 }
 
-/** The shared board as a solo-style game state (for coloring and hard mode). */
-export function sharedState(room, answers) {
+/** A player's own guesses (Race), or everyone's (Battle and Co-op share one board). */
+export function visibleGuesses(room, uid) {
+  const all = room.guesses ?? [];
+  return isRace(room) ? all.filter((g) => g.uid === uid) : all;
+}
+
+/**
+ * The board as a solo-style game state (for coloring and hard mode).
+ * In Race it's `uid`'s own board.
+ */
+export function sharedState(room, answers, uid) {
   const answer = answers[room.seed] ?? '';
-  const guesses = (room.guesses ?? []).map((g) => g.word);
+  const guesses = visibleGuesses(room, uid).map((g) => g.word);
   return {
     answer, guesses, hard: !!room.settings.hard, infinite: true, current: '', status: 'playing',
     evaluations: guesses.map((g) => evaluateGuess(g, answer)),
@@ -291,20 +309,21 @@ export function sharedState(room, answers) {
  */
 export function guessError(room, { uid, word, answers, valid }) {
   if (room.status !== 'playing' || !room.players[uid]) return 'turn';
-  if (!isCoop(room) && room.turn?.uid !== uid) return 'turn';
+  if (hasTurns(room) && room.turn?.uid !== uid) return 'turn';
   if (word.length < WORD_LENGTH) return 'short';
   if (!valid.has(word)) return 'invalid';
   // In co-op two teammates can easily send the same word at once.
   if (isCoop(room) && room.guesses.some((g) => g.word === word)) return 'repeat';
+  if (isRace(room) && visibleGuesses(room, uid).some((g) => g.word === word)) return 'repeat';
   if (room.settings.hard) {
-    const reason = hardModeViolation(sharedState(room, answers), word);
+    const reason = hardModeViolation(sharedState(room, answers, uid), word);
     if (reason) return reason;
   }
   return null;
 }
 
 export function applyGuess(room, { uid, word, turnId, answers, valid, now }) {
-  if (!isCoop(room) && room.turn?.id !== turnId) return { error: 'turn' };
+  if (hasTurns(room) && room.turn?.id !== turnId) return { error: 'turn' };
   const error = guessError(room, { uid, word, answers, valid });
   if (error) return { error };
   const guesses = [...room.guesses, { uid, word }];
@@ -312,6 +331,11 @@ export function applyGuess(room, { uid, word, turnId, answers, valid, now }) {
   if (isCoop(room)) {
     if (word !== answers[room.seed]) return { room: { ...room, guesses, updatedAt: now } };
     return { room: { ...room, guesses, status: last ? 'matchOver' : 'roundOver', winner: uid, solved: (room.solved ?? 0) + 1, endedAt: now, updatedAt: now } };
+  }
+  if (isRace(room)) {
+    if (word !== answers[room.seed]) return { room: { ...room, guesses, updatedAt: now } };
+    const players = { ...room.players, [uid]: { ...room.players[uid], score: room.players[uid].score + 1 } };
+    return { room: { ...room, guesses, players, status: last ? 'matchOver' : 'roundOver', winner: uid, endedAt: now, updatedAt: now } };
   }
   if (word === answers[room.seed]) {
     const players = { ...room.players, [uid]: { ...room.players[uid], score: room.players[uid].score + 1 } };
@@ -332,7 +356,7 @@ export function skipTurn(room, { turnId, now, timedOut = true }) {
   if (room.status !== 'playing' || room.turn?.id !== turnId) return null;
   const uid = room.turn.uid;
   let base = room;
-  if (timedOut && !isCoop(room) && room.players[uid]) {
+  if (timedOut && hasTurns(room) && room.players[uid]) {
     const misses = (room.players[uid].misses ?? 0) + 1;
     const p = misses >= MISSES_TO_SIT_OUT ? { ...room.players[uid], misses: 0, sitOut: true } : { ...room.players[uid], misses };
     base = { ...room, players: { ...room.players, [uid]: p } };
@@ -401,4 +425,24 @@ export function guessCounts(room) {
   const counts = Object.fromEntries(room.order.map((u) => [u, 0]));
   for (const g of room.guesses ?? []) if (g.uid in counts) counts[g.uid]++;
   return counts;
+}
+
+/**
+ * Race: how far each player has got, without their letters.
+ * best = the evaluation of their best row so far (most greens, then most
+ * yellows; the earlier row on a tie), or null before their first guess.
+ * @returns {{[uid: string]: {count: number, best: string[] | null}}}
+ */
+export function raceProgress(room, answers) {
+  const answer = answers[room.seed] ?? '';
+  const score = (ev) => ev.filter((s) => s === 'correct').length * 10 + ev.filter((s) => s === 'present').length;
+  const out = Object.fromEntries(room.order.map((u) => [u, { count: 0, best: null }]));
+  for (const g of room.guesses ?? []) {
+    const p = out[g.uid];
+    if (!p) continue;
+    p.count++;
+    const ev = evaluateGuess(g.word, answer);
+    if (!p.best || score(ev) > score(p.best)) p.best = ev;
+  }
+  return out;
 }

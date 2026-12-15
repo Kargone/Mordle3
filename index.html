@@ -53,14 +53,17 @@
       <!-- Battle: race screen -->
       <section class="battle-area" id="battle-area" hidden aria-label="Battle">
         <div class="turn-strip" id="turn-strip"></div>
-        <p class="coop-counter" id="coop-counter" hidden></p>
+        <div class="race-bar">
+          <p class="coop-counter" id="coop-counter" hidden></p>
+          <button class="race-leave" type="button" id="race-leave">Leave</button>
+        </div>
         <div class="battle-scroll" id="battle-scroll"><div class="battle-board" id="battle-board" aria-label="Shared board"></div></div>
       </section>
 
       <!-- Battle: lobby browser -->
       <section class="panel" id="battle-lobby" hidden aria-labelledby="battle-lobby-title">
         <h2 id="battle-lobby-title">Battle</h2>
-        <p class="panel-hint">Take turns on one shared board. First to find the word wins the round. Or switch your room to Co-op and solve together.</p>
+        <p class="panel-hint">Take turns on one shared board. First to find the word wins the round. Or switch your room to Co-op and solve together, or to Race: same word, your own board, no peeking.</p>
         <label class="field"><span>Your name</span><input id="battle-name" maxlength="16" autocomplete="nickname" placeholder="Player"></label>
         <button class="btn btn-primary btn-block" type="button" id="battle-create">+ Create room</button>
         <form class="codebox" id="battle-join-form">
@@ -73,7 +76,10 @@
 
       <!-- Battle: room, waiting to start -->
       <section class="panel" id="battle-room" hidden aria-labelledby="room-title">
-        <h2 id="room-title">Room</h2>
+        <div class="panel-head">
+          <h2 id="room-title">Room</h2>
+          <button class="btn btn-secondary" type="button" id="room-leave">Leave</button>
+        </div>
         <div class="room-link">
           <code id="room-code"></code><span id="room-url"></span>
           <button class="btn btn-secondary" type="button" id="room-copy">Copy link</button>
@@ -85,6 +91,7 @@
           <div class="seg" id="room-game" role="radiogroup" aria-labelledby="game-label">
             <button type="button" role="radio" data-game="battle">⚔ Battle</button>
             <button type="button" role="radio" data-game="coop">🤝 Co-op</button>
+            <button type="button" role="radio" data-game="race">🏁 Race</button>
           </div>
         </div>
         <div class="setting" data-setting="turnSecs">
@@ -109,7 +116,6 @@
         </div>
         <button class="btn btn-primary btn-block" type="button" id="room-start">Start</button>
         <p class="waiting" id="room-wait"></p>
-        <p class="center"><button class="linkbtn" type="button" id="room-leave">Leave room</button></p>
       </section>
     </div>
 

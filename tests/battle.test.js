@@ -372,3 +372,57 @@ test('timeouts and sit-outs reset with the next word', () => {
   assert.equal(room.players.a.misses, undefined);
   assert.equal(room.players.b.sitOut, undefined);
 });
+
+test('race: no turns, own boards, first to solve wins', async () => {
+  const { raceProgress, visibleGuesses, matchResult } = await import('../js/battle/logic.js');
+  let room = roomOf(['mia', 'you', 'kai']);
+  room = updateSettings(room, { uid: 'mia', patch: { game: 'race', rounds: 2 }, now: T });
+  assert.equal(room.settings.game, 'race');
+  room = startRound(room, { uid: 'mia', seed: SEED, now: T }).room;
+  assert.equal(room.turn, null, 'no turns in race');
+
+  const g = (r, uid, word) => applyGuess(r, { uid, word, turnId: null, ...ctx, now: T + 1 });
+  room = g(room, 'you', 'crane').room;
+  room = g(room, 'you', 'melon').room;
+  room = g(room, 'kai', 'crane').room; // same word as someone else is fine: boards are separate
+  assert.equal(g(room, 'you', 'crane').error, 'repeat', 'but not your own word twice');
+  assert.equal(room.status, 'playing');
+
+  assert.deepEqual(visibleGuesses(room, 'you').map((x) => x.word), ['crane', 'melon']);
+  assert.deepEqual(visibleGuesses(room, 'kai').map((x) => x.word), ['crane']);
+  assert.deepEqual(sharedState(room, ANSWERS, 'mia').guesses, [], "mia's board is empty");
+
+  const prog = raceProgress(room, ANSWERS);
+  assert.equal(prog.you.count, 2);
+  assert.equal(prog.mia.best, null);
+  // melon vs lemon: E, O and N are in place (3 greens); crane has 1.
+  assert.equal(prog.you.best.filter((s) => s === 'correct').length, 3, 'melon beats crane');
+
+  room = g(room, 'mia', 'lemon').room;
+  assert.equal(room.status, 'roundOver');
+  assert.equal(room.winner, 'mia');
+  assert.equal(room.players.mia.score, 1);
+
+  room = startRound(room, { uid: 'mia', seed: SEED, now: T }).room;
+  assert.equal(room.guesses.length, 0);
+  room = g(room, 'kai', 'lemon').room;
+  assert.equal(room.status, 'matchOver');
+  assert.equal(matchResult(room, 'kai').won, false, 'tied 1-1 with mia');
+});
+
+test('race hard mode only uses your own hints', () => {
+  let room = roomOf(['mia', 'you']);
+  room = updateSettings(room, { uid: 'mia', patch: { game: 'race', hard: true }, now: T });
+  room = startRound(room, { uid: 'mia', seed: SEED, now: T }).room;
+  room = applyGuess(room, { uid: 'mia', word: 'lemur', turnId: null, ...ctx, now: T }).room;
+  assert.equal(guessError(room, { uid: 'you', word: 'crane', ...ctx }), null, "mia's hints don't bind you");
+  assert.notEqual(guessError(room, { uid: 'mia', word: 'crane', ...ctx }), null, 'but they bind mia');
+});
+
+test('race: the last player left mid-round ends the round', () => {
+  let room = roomOf(['mia', 'you']);
+  room = updateSettings(room, { uid: 'mia', patch: { game: 'race' }, now: T });
+  room = startRound(room, { uid: 'mia', seed: SEED, now: T }).room;
+  room = leaveRoom(room, { uid: 'you', now: T }).room;
+  assert.equal(room.status, 'roundOver');
+});
